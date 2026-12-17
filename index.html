@@ -367,6 +367,63 @@ function yearOptions(currentYear) {
 }
 const SEASONS = ["WINTER", "SPRING", "SUMMER", "FALL"];
 function isValidSeason(season) { return SEASONS.includes(season); }
+// 搜尋加入：AniList 不吃中文名，中文關鍵字先查 Bangumi 拿日文原名再查 AniList。
+// 常見台灣譯名 Bangumi 也對不到的（海賊王的 name_cn 是航海王）用別名表兜底。
+const SEARCH_ALIASES = {
+  "航海王": ["ONE PIECE"], "海賊王": ["ONE PIECE"], "海贼王": ["ONE PIECE"],
+  "火影忍者": ["NARUTO"], "鬼滅之刃": ["鬼滅の刃"], "鬼灭之刃": ["鬼滅の刃"],
+  "進擊的巨人": ["進撃の巨人"], "进击的巨人": ["進撃の巨人"],
+  "咒術迴戰": ["呪術廻戦"], "咒术回战": ["呪術廻戦"],
+  "間諜家家酒": ["SPY×FAMILY"], "间谍过家家": ["SPY×FAMILY"],
+  "名偵探柯南": ["名探偵コナン"], "名侦探柯南": ["名探偵コナン"],
+  "哆啦a夢": ["ドラえもん"], "哆啦a梦": ["ドラえもん"],
+  "蠟筆小新": ["クレヨンしんちゃん"], "蜡笔小新": ["クレヨンしんちゃん"],
+  "櫻桃小丸子": ["ちびまる子ちゃん"], "灌籃高手": ["SLAM DUNK"], "灌篮高手": ["SLAM DUNK"],
+  "排球少年": ["ハイキュー!!"], "我的英雄學院": ["僕のヒーローアカデミア"],
+  "一拳超人": ["ワンパンマン"], "刀劍神域": ["ソードアート・オンライン"],
+  "龍珠": ["ドラゴンボール"], "龙珠": ["ドラゴンボール"], "七龍珠": ["ドラゴンボール"]
+};
+function aliasSearchTerms(keyword) {
+  return SEARCH_ALIASES[normalizeTitleText(keyword)] || [];
+}
+function hasChineseText(text) {
+  return /[\u3400-\u9fff]/.test(String(text ?? ""));
+}
+// Bangumi 中文搜尋結果 → 要拿去查 AniList 的日文原名清單。
+// name_cn 與關鍵字完全相符排最前（航海王本傳在搜尋結果第 4 筆，
+// 前面是特別篇），其次 name_cn 包含關鍵字，再來其餘；去重、限量。
+function bangumiNativeTerms(results, keyword, limit = 5) {
+  const kw = normalizeTitleText(keyword);
+  const list = (Array.isArray(results) ? results : []).filter(r => r && r.name);
+  const rank = r => {
+    const cn = normalizeTitleText(r.name_cn);
+    if (cn && cn === kw) return 0;
+    if (cn && kw && (cn.includes(kw) || kw.includes(cn))) return 1;
+    return 2;
+  };
+  const seen = new Set(), out = [];
+  for (const r of [...list].sort((a, b) => rank(a) - rank(b))) {
+    const name = String(r.name).trim();
+    const key = normalizeTitleText(name);
+    if (!name || seen.has(key)) continue;
+    seen.add(key);
+    out.push(name);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+// 多次 AniList 搜尋結果合併：依傳入順序保留相關度，id 去重。
+function mergeSearchResults(lists) {
+  const seen = new Set(), out = [];
+  for (const list of lists) {
+    for (const a of Array.isArray(list) ? list : []) {
+      if (!a || seen.has(a.id)) continue;
+      seen.add(a.id);
+      out.push(a);
+    }
+  }
+  return out;
+}
 // === PURE LOGIC END ===
 
 // 所有登入相關網路呼叫都加 12 秒逾時，避免按鈕一直轉圈。
@@ -618,10 +675,48 @@ async function fetchFavorites() {
   return list;
 }
 
+// 用中文關鍵字查 Bangumi，拿日文原名（AniList 只吃日文/英文名）。
+// 失敗回空陣列，不擋 AniList 直接搜尋。
+async function fetchBangumiNativeTerms(keyword) {
+  try {
+    const res = await fetch("https://api.bgm.tv/v0/search/subjects?limit=10", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Accept": "application/json" },
+      body: JSON.stringify({ keyword, sort: "match", filter: { type: [2] } })
+    });
+    if (!res.ok) throw new Error("Bangumi API 回應 " + res.status);
+    const json = await res.json();
+    return bangumiNativeTerms(json.data, keyword);
+  } catch (e) {
+    console.warn("Bangumi 中文搜尋失敗", keyword, e);
+    return [];
+  }
+}
+
 // 搜尋任意動畫（長篇/非當季番，如航海王），結果可加入我的專區。
+// 中文關鍵字：別名表＋Bangumi 日文原名＋原關鍵字都查 AniList，合併去重；
+// 英文/日文關鍵字維持 AniList 直接搜尋。
 async function searchAnime(keyword) {
-  const data = await gql(SEARCH_QUERY, { search: keyword });
-  const list = applyCachedCn(data.Page.media);
+  const kw = String(keyword ?? "").trim();
+  const bangumiTerms = hasChineseText(kw) ? await fetchBangumiNativeTerms(kw) : [];
+  const terms = [];
+  const seenTerms = new Set();
+  for (const t of [...aliasSearchTerms(kw), ...bangumiTerms, kw]) {
+    const key = normalizeTitleText(t);
+    if (!t || seenTerms.has(key)) continue;
+    seenTerms.add(key);
+    terms.push(t);
+  }
+  const settled = await Promise.allSettled(
+    terms.map(t => gql(SEARCH_QUERY, { search: t })));
+  const lists = settled
+    .filter(r => r.status === "fulfilled")
+    .map(r => r.value.Page.media);
+  if (!lists.length) {
+    const failed = settled.find(r => r.status === "rejected");
+    throw failed ? failed.reason : new Error("搜尋失敗");
+  }
+  const list = applyCachedCn(mergeSearchResults(lists));
   if (twIndex) applyTwPlatforms(list, twIndex);
   return list;
 }
