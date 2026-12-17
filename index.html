@@ -53,6 +53,13 @@
     border:1px solid var(--border);background:var(--surface);border-radius:999px;padding:7px 13px;cursor:pointer}
   .tw-toggle input{accent-color:var(--ok);width:16px;height:16px;cursor:pointer}
   .tw-toggle.disabled{opacity:.5;cursor:not-allowed}
+  .season-picker{display:flex;gap:6px;align-items:center}
+  .addBtn{font-size:12.5px;background:var(--accent);border:1px solid var(--accent);color:#1a1206;font-weight:700;border-radius:999px;padding:4px 12px;cursor:pointer}
+  .addBtn.added{background:var(--surface2);border-color:var(--border);color:var(--muted);cursor:default}
+  #addSearchRow{display:none;gap:8px;padding:0 0 14px;flex-wrap:wrap}
+  #addSearch{flex:1;min-width:200px;background:var(--surface);border:1px solid var(--border);color:var(--text);border-radius:999px;padding:10px 16px;font-size:15px;outline:none}
+  #addSearch:focus{border-color:var(--accent)}
+  #addSearchBtn{border:0;background:var(--accent);color:#1a1206;font-weight:800;border-radius:999px;padding:10px 22px;cursor:pointer;font-size:15px}
   #twNote{color:var(--muted);font-size:13px;padding:0 0 10px;display:none}
   .fav{position:absolute;top:10px;right:10px;width:34px;height:34px;border-radius:50%;cursor:pointer;
     border:1px solid var(--border);background:var(--surface2);color:var(--muted);font-size:18px;line-height:1}
@@ -125,8 +132,10 @@
       <button id="logoutBtn" type="button">登出</button>
     </div>
     <div class="tabs">
-      <button class="tab active" id="tabSeason">當季新番</button>
+      <button class="tab active" id="tabSeason">季新番</button>
       <button class="tab" id="tabMine">我的專區<span class="count" id="favCount">0</span></button>
+      <button class="tab" id="tabAdd">搜尋加入</button>
+      <span class="season-picker"><select id="yearSel" aria-label="年份"></select><select id="seasonSel" aria-label="季節"><option value="WINTER">冬</option><option value="SPRING">春</option><option value="SUMMER">夏</option><option value="FALL">秋</option></select></span>
       <label class="tw-toggle" id="twToggleLabel" title="只顯示動畫瘋、木棉花等台灣平台有上的番">
         <input type="checkbox" id="twOnly" checked>只看台灣有上
       </label>
@@ -141,6 +150,7 @@
 </header>
 <main class="wrap">
   <div id="twNote" role="status"></div>
+  <div id="addSearchRow"><input id="addSearch" type="search" placeholder="搜尋任意動畫，如：航海王 / One Piece"><button id="addSearchBtn" type="button">搜尋</button></div>
   <div id="status">正在抓當季新番資料…</div>
   <div class="grid" id="grid"></div>
 </main>
@@ -215,6 +225,12 @@ const SEASON_QUERY = `
     Page(page: $page, perPage: 50) {
       pageInfo { hasNextPage }
       media(season: $season, seasonYear: $year, type: ANIME, sort: POPULARITY_DESC, isAdult: false) { ${FIELDS} }
+    }
+  }`;
+const SEARCH_QUERY = `
+  query ($search: String) {
+    Page(page: 1, perPage: 24) {
+      media(search: $search, type: ANIME, sort: SEARCH_MATCH, isAdult: false) { ${FIELDS} }
     }
   }`;
 const BY_IDS_QUERY = `
@@ -343,6 +359,14 @@ function bangumiDataZhHant(item) {
   const list = item?.titleTranslate?.["zh-Hant"];
   return Array.isArray(list) && list[0] ? String(list[0]).trim() : null;
 }
+// 年份下拉範圍：近 5 年到明年。
+function yearOptions(currentYear) {
+  const out = [];
+  for (let y = currentYear + 1; y >= currentYear - 5; y--) out.push(y);
+  return out;
+}
+const SEASONS = ["WINTER", "SPRING", "SUMMER", "FALL"];
+function isValidSeason(season) { return SEASONS.includes(season); }
 // === PURE LOGIC END ===
 
 // 所有登入相關網路呼叫都加 12 秒逾時，避免按鈕一直轉圈。
@@ -415,8 +439,8 @@ async function gql(query, variables) {
   return json.data;
 }
 
-async function fetchSeason() {
-  const { season, year } = currentSeason();
+let selectedSeason = currentSeason();
+async function fetchSeason(season = selectedSeason.season, year = selectedSeason.year) {
   let all = [], page = 1, hasNext = true;
   while (hasNext && page <= 4) {
     const data = await gql(SEASON_QUERY, { season, year, page });
@@ -475,7 +499,7 @@ function enrichChineseTitles(list) {
         bangumiCache[a.id] = { cn: cn || null, ts: Date.now() };
         saveBangumiCache();
         if (cn) {
-          for (const x of [...seasonData, ...mineData]) {
+          for (const x of [...seasonData, ...mineData, ...searchResults]) {
             if (x.id === a.id) x.titleCn = toTraditional(cn);
           }
           clearTimeout(bangumiRenderTimer);
@@ -509,7 +533,7 @@ function loadOpenCC() {
     try {
       s2tConverter = window.OpenCC.Converter({ from: "cn", to: "tw" });
       // 已掛上的簡體中文名全部轉繁後重繪
-      for (const a of [...seasonData, ...mineData]) {
+      for (const a of [...seasonData, ...mineData, ...searchResults]) {
         if (a.titleCn) a.titleCn = toTraditional(a.titleCn);
       }
       render();
@@ -571,6 +595,7 @@ async function loadTwPlatforms() {
   }
   const matched = applyTwPlatforms(seasonData, index);
   applyTwPlatforms(mineData, index);
+  applyTwPlatforms(searchResults, index);
   twDataReady = true;
   if (toggle.checked && seasonData.length && matched === 0) {
     // 資料還沒更新到本季時不要讓列表全空
@@ -589,6 +614,14 @@ async function fetchFavorites() {
   for (let i = 0; i < ids.length; i += 50) chunks.push(ids.slice(i, i + 50));
   const results = await Promise.all(chunks.map(c => gql(BY_IDS_QUERY, { ids: c })));
   const list = applyCachedCn(results.flatMap(r => r.Page.media));
+  if (twIndex) applyTwPlatforms(list, twIndex);
+  return list;
+}
+
+// 搜尋任意動畫（長篇/非當季番，如航海王），結果可加入我的專區。
+async function searchAnime(keyword) {
+  const data = await gql(SEARCH_QUERY, { search: keyword });
+  const list = applyCachedCn(data.Page.media);
   if (twIndex) applyTwPlatforms(list, twIndex);
   return list;
 }
@@ -670,6 +703,9 @@ function cardHTML(a) {
       <div class="links">
         ${sourceLinks(a)}
         ${isNew ? `<button class="seenBtn" data-seen="${a.id}">標記已看</button>` : ""}
+        ${view === "add" ? (favorites.has(a.id)
+          ? `<button class="addBtn added" disabled>已在我的專區</button>`
+          : `<button class="addBtn" data-add="${a.id}">＋加入我的專區</button>`) : ""}
       </div>
     </div>
     <button class="fav${favorites.has(a.id) ? " on" : ""}" data-fav="${a.id}"
@@ -679,9 +715,12 @@ function cardHTML(a) {
 
 let seasonData = [];
 let mineData = [];
-let view = "season"; // season | mine
+let view = "season"; // season | mine | add
+let searchResults = [];
+let addSearched = false;
 
 function sorted(list) {
+  if (view === "add") return [...list]; // 搜尋結果維持 AniList 相關度順序
   const mode = view === "mine" ? "next" : document.getElementById("sortSel").value;
   const arr = [...list];
   if (mode === "score") arr.sort((x, y) => (y.averageScore || 0) - (x.averageScore || 0));
@@ -695,7 +734,7 @@ function render() {
   const grid = document.getElementById("grid");
   const status = document.getElementById("status");
   const kw = document.getElementById("search").value.trim().toLowerCase();
-  let list = view === "mine" ? mineData : seasonData;
+  let list = view === "mine" ? mineData : view === "add" ? searchResults : seasonData;
   // 只看台灣有上：僅當季列表、資料載入成功時才篩；我的專區不篩（收藏照常顯示）
   if (view === "season" && twDataReady && document.getElementById("twOnly").checked) {
     list = list.filter(a => a.twPlatforms?.length);
@@ -708,10 +747,12 @@ function render() {
     grid.innerHTML = "";
     status.className = "";
     status.textContent = view === "mine"
-      ? "還沒有收藏。在「當季新番」點星星，就會出現在這裡。"
-      : (twDataReady && document.getElementById("twOnly").checked
-          ? "台灣平台還沒有本季新番上架資料，可取消「只看台灣有上」看全部。"
-          : "沒有符合的番。");
+      ? "還沒有收藏。在「季新番」點星星，或到「搜尋加入」找長篇番，就會出現在這裡。"
+      : view === "add"
+        ? (addSearched ? "找不到這部番，換個關鍵字試試（中文/日文/英文都可以）。" : "輸入番名搜尋，航海王這種長篇番也能加入專區追下一集。")
+        : (twDataReady && document.getElementById("twOnly").checked
+            ? "台灣平台還沒有這一季的上架資料，可取消「只看台灣有上」看全部。"
+            : "沒有符合的番。");
     status.style.display = "block";
     return;
   }
@@ -731,14 +772,14 @@ async function refreshMine() {
 
 async function init() {
   const status = document.getElementById("status");
-  const { season, year } = currentSeason();
-  document.getElementById("seasonLabel").textContent = `${year} 年${SEASON_ZH[season]}季新番`;
+  setupSeasonPicker();
+  updateSeasonLabel();
   saveFavorites();
   try {
     seasonData = await fetchSeason();
     await refreshMine();
     render();
-    enrichChineseTitles([...seasonData, ...mineData]);
+    enrichChineseTitles([...seasonData, ...mineData, ...searchResults]);
     loadOpenCC();
     loadTwPlatforms();
   } catch (e) {
@@ -747,6 +788,71 @@ async function init() {
   }
 }
 
+function updateSeasonLabel() {
+  document.getElementById("seasonLabel").textContent =
+    `${selectedSeason.year} 年${SEASON_ZH[selectedSeason.season]}季新番`;
+}
+function setupSeasonPicker() {
+  const yearSel = document.getElementById("yearSel");
+  yearSel.innerHTML = yearOptions(new Date().getFullYear())
+    .map(y => `<option value="${y}">${y} 年</option>`).join("");
+  yearSel.value = String(selectedSeason.year);
+  document.getElementById("seasonSel").value = selectedSeason.season;
+}
+async function reloadSelectedSeason() {
+  const status = document.getElementById("status");
+  updateSeasonLabel();
+  status.className = "";
+  status.textContent = "正在抓這一季新番資料…";
+  status.style.display = "block";
+  try {
+    seasonData = await fetchSeason();
+    setTwNote("");
+    render();
+    enrichChineseTitles(seasonData);
+  } catch (e) {
+    status.className = "error";
+    status.textContent = "資料載入失敗（" + e.message + "），請檢查網路後再選一次。";
+    status.style.display = "block";
+  }
+}
+for (const id of ["yearSel", "seasonSel"]) {
+  document.getElementById(id).addEventListener("change", () => {
+    const year = Number(document.getElementById("yearSel").value);
+    const season = document.getElementById("seasonSel").value;
+    if (!isValidSeason(season) || !Number.isFinite(year)) return;
+    selectedSeason = { season, year };
+    if (view !== "season") setView("season");
+    reloadSelectedSeason();
+  });
+}
+async function runAddSearch() {
+  const kw = document.getElementById("addSearch").value.trim();
+  if (!kw) return;
+  const status = document.getElementById("status");
+  status.className = "";
+  status.textContent = "搜尋中…";
+  status.style.display = "block";
+  document.getElementById("grid").innerHTML = "";
+  try {
+    searchResults = await searchAnime(kw);
+    addSearched = true;
+    render();
+    enrichChineseTitles(searchResults);
+  } catch (e) {
+    status.className = "error";
+    status.textContent = "搜尋失敗（" + e.message + "），請檢查網路後再試一次。";
+    status.style.display = "block";
+  }
+}
+document.getElementById("addSearchBtn").addEventListener("click", runAddSearch);
+document.getElementById("addSearch").addEventListener("keydown", e => {
+  if (e.key === "Enter") runAddSearch();
+});
+document.getElementById("tabAdd").addEventListener("click", () => {
+  setView("add");
+  document.getElementById("addSearch").focus();
+});
 document.getElementById("tabSeason").addEventListener("click", () => setView("season"));
 document.getElementById("tabMine").addEventListener("click", async () => {
   setView("mine");
@@ -756,7 +862,9 @@ function setView(v) {
   view = v;
   document.getElementById("tabSeason").classList.toggle("active", v === "season");
   document.getElementById("tabMine").classList.toggle("active", v === "mine");
-  document.getElementById("sortSel").style.display = v === "mine" ? "none" : "";
+  document.getElementById("tabAdd").classList.toggle("active", v === "add");
+  document.getElementById("sortSel").style.display = v === "season" ? "" : "none";
+  document.getElementById("addSearchRow").style.display = v === "add" ? "flex" : "none";
   render();
 }
 document.getElementById("search").addEventListener("input", render);
@@ -766,6 +874,18 @@ document.getElementById("sortSel").addEventListener("change", render);
 document.getElementById("grid").addEventListener("click", async (e) => {
   const favBtn = e.target.closest("[data-fav]");
   const seenBtn = e.target.closest("[data-seen]");
+  const addBtn = e.target.closest("[data-add]");
+  if (addBtn) {
+    const id = Number(addBtn.dataset.add);
+    if (!favorites.has(id)) {
+      favorites.add(id);
+      const a = searchResults.find(x => x.id === id);
+      if (a) { seenAired[id] = airedCount(a); saveSeen(); }
+      saveFavorites(); // 寫入 Firestore，跨裝置同步
+      refreshMine().catch(() => {});
+      render();
+    }
+  }
   if (favBtn) {
     const id = Number(favBtn.dataset.fav);
     if (favorites.has(id)) {
@@ -774,7 +894,7 @@ document.getElementById("grid").addEventListener("click", async (e) => {
       mineData = mineData.filter(a => a.id !== id);
     } else {
       favorites.add(id);
-      const a = seasonData.find(x => x.id === id) || mineData.find(x => x.id === id);
+      const a = seasonData.find(x => x.id === id) || mineData.find(x => x.id === id) || searchResults.find(x => x.id === id);
       if (a) { seenAired[id] = airedCount(a); saveSeen(); }
       refreshMine().then(() => { if (view === "mine") render(); }).catch(() => {});
     }
@@ -800,7 +920,7 @@ document.addEventListener("visibilitychange", async () => {
     seasonData = await fetchSeason();
     await refreshMine();
     render();
-    enrichChineseTitles([...seasonData, ...mineData]);
+    enrichChineseTitles([...seasonData, ...mineData, ...searchResults]);
   } catch { /* 離線時保留畫面 */ }
 });
 
