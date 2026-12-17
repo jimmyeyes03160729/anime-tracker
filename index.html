@@ -381,10 +381,32 @@ const SEARCH_ALIASES = {
   "櫻桃小丸子": ["ちびまる子ちゃん"], "灌籃高手": ["SLAM DUNK"], "灌篮高手": ["SLAM DUNK"],
   "排球少年": ["ハイキュー!!"], "我的英雄學院": ["僕のヒーローアカデミア"],
   "一拳超人": ["ワンパンマン"], "刀劍神域": ["ソードアート・オンライン"],
+  "龍珠超": ["Dragon Ball Super"], "七龍珠超": ["Dragon Ball Super"],
+  "龙珠超": ["Dragon Ball Super"], "七龙珠超": ["Dragon Ball Super"],
   "龍珠": ["ドラゴンボール"], "龙珠": ["ドラゴンボール"], "七龍珠": ["ドラゴンボール"]
 };
+// 多詞關鍵字拆分（如「龍珠超 比魯斯」→ ["龍珠超", "比魯斯"]）。
+function splitSearchTokens(keyword) {
+  return normalizeTitleText(keyword).split(" ").filter(Boolean);
+}
+// 別名觸發：整串完全相符優先；否則逐詞找「包含別名」的詞，
+// 取最長別名（龍珠超 先於龍珠），讓「龍珠超 比魯斯」也能命中。
 function aliasSearchTerms(keyword) {
-  return SEARCH_ALIASES[normalizeTitleText(keyword)] || [];
+  const kw = normalizeTitleText(keyword);
+  if (SEARCH_ALIASES[kw]) return [...SEARCH_ALIASES[kw]];
+  const aliasKeys = Object.keys(SEARCH_ALIASES).sort((a, b) => b.length - a.length);
+  const out = [], seen = new Set();
+  for (const token of splitSearchTokens(kw)) {
+    const hit = aliasKeys.find(k => token.includes(k));
+    if (!hit) continue;
+    for (const term of SEARCH_ALIASES[hit]) {
+      const key = normalizeTitleText(term);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(term);
+    }
+  }
+  return out;
 }
 function hasChineseText(text) {
   return /[\u3400-\u9fff]/.test(String(text ?? ""));
@@ -698,7 +720,11 @@ async function fetchBangumiNativeTerms(keyword) {
 // 英文/日文關鍵字維持 AniList 直接搜尋。
 async function searchAnime(keyword) {
   const kw = String(keyword ?? "").trim();
-  const bangumiTerms = hasChineseText(kw) ? await fetchBangumiNativeTerms(kw) : [];
+  // 多詞（如「龍珠超 比魯斯」）：整串＋逐詞都查 Bangumi，任一詞命中即可。
+  const bangumiQueries = [...new Set([kw, ...splitSearchTokens(kw)])]
+    .filter(q => hasChineseText(q));
+  const bangumiTerms = (await Promise.all(
+    bangumiQueries.map(q => fetchBangumiNativeTerms(q)))).flat();
   const terms = [];
   const seenTerms = new Set();
   for (const t of [...aliasSearchTerms(kw), ...bangumiTerms, kw]) {
