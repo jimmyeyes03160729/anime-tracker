@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>摸魚追番 | 當季新番追蹤</title>
+<meta name="description" content="自動抓當季新番，勾選收藏，更新集數與合法觀看來源一頁搞定。">
+<style>
+  :root{
+    --bg:#10131a; --surface:#1a1f2b; --surface2:#222839; --text:#eef1f8; --muted:#9aa5bd;
+    --accent:#ffb454; --accent2:#ff7a59; --ok:#4ade80; --border:#2c3448; --radius:14px;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:"PingFang TC","Microsoft JhengHei",system-ui,sans-serif;background:var(--bg);color:var(--text)}
+  header{position:sticky;top:0;z-index:10;background:rgba(16,19,26,.92);backdrop-filter:blur(8px);border-bottom:1px solid var(--border)}
+  .wrap{max-width:1180px;margin:0 auto;padding:0 16px}
+  .head{display:flex;align-items:center;gap:14px;padding:14px 0 10px;flex-wrap:wrap}
+  h1{font-size:22px;margin:0}
+  h1 .fish{color:var(--accent)}
+  #seasonLabel{color:var(--muted);font-size:14px}
+  .tabs{display:flex;gap:8px;padding-bottom:12px;flex-wrap:wrap;align-items:center}
+  .tab{border:1px solid var(--border);background:var(--surface);color:var(--text);padding:8px 18px;border-radius:999px;cursor:pointer;font-size:15px}
+  .tab.active{background:var(--accent);color:#1a1206;border-color:var(--accent);font-weight:700}
+  .tab .count{background:rgba(0,0,0,.25);border-radius:999px;padding:0 7px;margin-left:5px;font-size:13px}
+  #search{flex:1;min-width:160px;background:var(--surface);border:1px solid var(--border);color:var(--text);
+    border-radius:999px;padding:9px 16px;font-size:15px;outline:none}
+  #search:focus{border-color:var(--accent)}
+  select{background:var(--surface);border:1px solid var(--border);color:var(--text);border-radius:999px;padding:8px 12px;font-size:14px}
+  main{padding:18px 0 60px}
+  #status{color:var(--muted);padding:24px 0;text-align:center;font-size:15px}
+  #status.error{color:#ff8a80}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:14px}
+  @media(max-width:640px){.grid{grid-template-columns:1fr}}
+  .card{display:flex;gap:13px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:12px;position:relative}
+  .card.new-ep{border-color:var(--ok);box-shadow:0 0 0 1px var(--ok) inset}
+  .cover{width:92px;height:130px;object-fit:cover;border-radius:9px;flex:none;background:var(--surface2)}
+  .info{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
+  .title{font-size:16px;font-weight:700;line-height:1.35;padding-right:34px}
+  .subtitle{color:var(--muted);font-size:12.5px;line-height:1.4;word-break:break-word}
+  .meta{font-size:13px;color:var(--muted);display:flex;gap:10px;flex-wrap:wrap}
+  .score{color:var(--accent);font-weight:700}
+  .progress{font-size:13.5px}
+  .next{font-size:13.5px;color:var(--accent)}
+  .next.done{color:var(--muted)}
+  .genres{font-size:12px;color:var(--muted)}
+  .badge{display:inline-block;background:var(--ok);color:#06280f;font-weight:800;font-size:11.5px;
+    border-radius:6px;padding:1px 7px;margin-left:6px;vertical-align:1px}
+  .fav{position:absolute;top:10px;right:10px;width:34px;height:34px;border-radius:50%;cursor:pointer;
+    border:1px solid var(--border);background:var(--surface2);color:var(--muted);font-size:18px;line-height:1}
+  .fav.on{background:var(--accent);color:#1a1206;border-color:var(--accent)}
+  .links{display:flex;gap:6px;flex-wrap:wrap;margin-top:auto;padding-top:6px}
+  .links a{font-size:12.5px;text-decoration:none;color:var(--text);background:var(--surface2);
+    border:1px solid var(--border);border-radius:999px;padding:4px 11px}
+  .links a:hover{border-color:var(--accent);color:var(--accent)}
+  .links a.official{border-color:var(--accent);color:var(--accent)}
+  .seenBtn{font-size:12.5px;background:none;border:1px solid var(--ok);color:var(--ok);
+    border-radius:999px;padding:4px 11px;cursor:pointer}
+  footer{color:var(--muted);font-size:12.5px;text-align:center;padding:0 16px 34px;line-height:1.7}
+  footer a{color:var(--muted)}
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <div class="head">
+      <h1><span class="fish">摸魚</span>追番</h1>
+      <span id="seasonLabel">載入中…</span>
+    </div>
+    <div class="tabs">
+      <button class="tab active" id="tabSeason">當季新番</button>
+      <button class="tab" id="tabMine">我的專區<span class="count" id="favCount">0</span></button>
+      <input id="search" type="search" placeholder="搜尋標題…">
+      <select id="sortSel" aria-label="排序">
+        <option value="popularity">人氣排序</option>
+        <option value="score">評分排序</option>
+        <option value="next">下一集時間</option>
+      </select>
+    </div>
+  </div>
+</header>
+<main class="wrap">
+  <div id="status">正在抓當季新番資料…</div>
+  <div class="grid" id="grid"></div>
+</main>
+<footer>
+  資料來源：<a href="https://anilist.co" target="_blank" rel="noopener">AniList</a>（開啟頁面自動更新）<br>
+  觀看連結僅提供合法平台搜尋與官方串流連結。收藏存在這台裝置的瀏覽器裡。
+</footer>
+
+<script>
+"use strict";
+const API = "https://graphql.anilist.co";
+const FIELDS = `
+  id
+  title { romaji english native }
+  coverImage { large color }
+  episodes
+  format
+  status
+  averageScore
+  popularity
+  genres
+  siteUrl
+  nextAiringEpisode { episode airingAt }
+  externalLinks { site type url language }
+`;
+const SEASON_QUERY = `
+  query ($season: MediaSeason, $year: Int, $page: Int) {
+    Page(page: $page, perPage: 50) {
+      pageInfo { hasNextPage }
+      media(season: $season, seasonYear: $year, type: ANIME, sort: POPULARITY_DESC, isAdult: false) { ${FIELDS} }
+    }
+  }`;
+const BY_IDS_QUERY = `
+  query ($ids: [Int]) {
+    Page(page: 1, perPage: 50) {
+      media(id_in: $ids, type: ANIME) { ${FIELDS} }
+    }
+  }`;
+
+const LS_FAV = "anime-tracker:favorites";
+const LS_SEEN = "anime-tracker:seenAired";
+
+function currentSeason(date = new Date()) {
+  const m = date.getMonth() + 1;
+  const season = m <= 3 ? "WINTER" : m <= 6 ? "SPRING" : m <= 9 ? "SUMMER" : "FALL";
+  return { season, year: date.getFullYear() };
+}
+const SEASON_ZH = { WINTER: "冬", SPRING: "春", SUMMER: "夏", FALL: "秋" };
+
+function loadJSON(key, fallback) {
+  try { const v = JSON.parse(localStorage.getItem(key)); return v ?? fallback; }
+  catch { return fallback; }
+}
+let favorites = new Set(loadJSON(LS_FAV, []));
+let seenAired = loadJSON(LS_SEEN, {});
+
+function saveFavorites() {
+  localStorage.setItem(LS_FAV, JSON.stringify([...favorites]));
+  document.getElementById("favCount").textContent = favorites.size;
+}
+function saveSeen() { localStorage.setItem(LS_SEEN, JSON.stringify(seenAired)); }
+
+async function gql(query, variables) {
+  const res = await fetch(API, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Accept": "application/json" },
+    body: JSON.stringify({ query, variables })
+  });
+  if (!res.ok) throw new Error("AniList API 回應 " + res.status);
+  const json = await res.json();
+  if (json.errors?.length) throw new Error(json.errors[0].message);
+  return json.data;
+}
+
+async function fetchSeason() {
+  const { season, year } = currentSeason();
+  let all = [], page = 1, hasNext = true;
+  while (hasNext && page <= 4) {
+    const data = await gql(SEASON_QUERY, { season, year, page });
+    all = all.concat(data.Page.media);
+    hasNext = data.Page.pageInfo.hasNextPage;
+    page++;
+  }
+  // 只留 TV / TV 短篇 / ONA 這類連載番，電影與特典不算追番
+  return all.filter(a => ["TV", "TV_SHORT", "ONA"].includes(a.format));
+}
+
+async function fetchFavorites() {
+  const ids = [...favorites];
+  if (!ids.length) return [];
+  const chunks = [];
+  for (let i = 0; i < ids.length; i += 50) chunks.push(ids.slice(i, i + 50));
+  const results = await Promise.all(chunks.map(c => gql(BY_IDS_QUERY, { ids: c })));
+  return results.flatMap(r => r.Page.media);
+}
+
+// 已播集數：下一集編號 - 1；完結則為總集數
+function airedCount(a) {
+  if (a.nextAiringEpisode) return a.nextAiringEpisode.episode - 1;
+  if (a.status === "FINISHED") return a.episodes ?? 0;
+  return 0;
+}
+function hasNewEpisode(a) {
+  if (!favorites.has(a.id)) return false;
+  const seen = seenAired[a.id];
+  return seen !== undefined && airedCount(a) > seen;
+}
+
+function countdownText(airingAt, now = Date.now()) {
+  let s = Math.floor(airingAt * 1000 - now) / 1000;
+  if (s <= 0) return "即將播出";
+  const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+  if (d > 0) return `${d} 天 ${h} 小時後`;
+  if (h > 0) return `${h} 小時 ${m} 分後`;
+  return `${m} 分後`;
+}
+function airingDateText(airingAt) {
+  const d = new Date(airingAt * 1000);
+  const wd = "日一二三四五六"[d.getDay()];
+  const hh = String(d.getHours()).padStart(2, "0"), mm = String(d.getMinutes()).padStart(2, "0");
+  return `${d.getMonth() + 1}/${d.getDate()}（${wd}）${hh}:${mm}`;
+}
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, c =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+function sourceLinks(a) {
+  const q = encodeURIComponent(a.title.native || a.title.romaji || "");
+  const qEn = encodeURIComponent(a.title.english || a.title.romaji || "");
+  const links = [];
+  // AniList 記錄的官方串流連結優先
+  const streaming = (a.externalLinks || []).filter(l => l.type === "STREAMING" && l.url);
+  for (const l of streaming.slice(0, 3)) {
+    links.push(`<a class="official" href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.site)}</a>`);
+  }
+  links.push(`<a href="https://www.youtube.com/results?search_query=${q}" target="_blank" rel="noopener">YouTube</a>`);
+  links.push(`<a href="https://ani.gamer.com.tw/search.php?keyword=${q}" target="_blank" rel="noopener">動畫瘋</a>`);
+  links.push(`<a href="https://www.netflix.com/search?q=${qEn}" target="_blank" rel="noopener">Netflix</a>`);
+  links.push(`<a href="https://www.disneyplus.com/search?q=${qEn}" target="_blank" rel="noopener">Disney+</a>`);
+  return links.join("");
+}
+
+function cardHTML(a) {
+  const aired = airedCount(a);
+  const total = a.episodes ? ` / ${a.episodes}` : "";
+  const isNew = hasNewEpisode(a);
+  const next = a.nextAiringEpisode
+    ? `<div class="next">第 ${a.nextAiringEpisode.episode} 集 · ${airingDateText(a.nextAiringEpisode.airingAt)} · <span data-countdown="${a.nextAiringEpisode.airingAt}">${countdownText(a.nextAiringEpisode.airingAt)}</span></div>`
+    : `<div class="next done">${a.status === "FINISHED" ? "已完結" : "播出時間未定"}</div>`;
+  const sub = [a.title.english, a.title.romaji].filter(Boolean).join(" · ");
+  return `
+  <article class="card${isNew ? " new-ep" : ""}" data-id="${a.id}">
+    <img class="cover" src="${esc(a.coverImage?.large || "")}" alt="" loading="lazy">
+    <div class="info">
+      <div class="title">${esc(a.title.native || a.title.romaji)}${isNew ? '<span class="badge">更新了</span>' : ""}</div>
+      <div class="subtitle">${esc(sub)}</div>
+      <div class="meta">
+        ${a.averageScore ? `<span class="score">★ ${(a.averageScore / 10).toFixed(1)}</span>` : ""}
+        <span>${esc(a.format || "")}</span>
+      </div>
+      <div class="progress">已播 ${aired}${total} 集</div>
+      ${next}
+      <div class="genres">${esc((a.genres || []).join(" · "))}</div>
+      <div class="links">
+        ${sourceLinks(a)}
+        ${isNew ? `<button class="seenBtn" data-seen="${a.id}">標記已看</button>` : ""}
+      </div>
+    </div>
+    <button class="fav${favorites.has(a.id) ? " on" : ""}" data-fav="${a.id}"
+      title="${favorites.has(a.id) ? "取消收藏" : "收藏到我的專區"}" aria-label="收藏">★</button>
+  </article>`;
+}
+
+let seasonData = [];
+let mineData = [];
+let view = "season"; // season | mine
+
+function sorted(list) {
+  const mode = view === "mine" ? "next" : document.getElementById("sortSel").value;
+  const arr = [...list];
+  if (mode === "score") arr.sort((x, y) => (y.averageScore || 0) - (x.averageScore || 0));
+  else if (mode === "next") arr.sort((x, y) =>
+    (x.nextAiringEpisode?.airingAt ?? Infinity) - (y.nextAiringEpisode?.airingAt ?? Infinity));
+  else arr.sort((x, y) => (y.popularity || 0) - (x.popularity || 0));
+  return arr;
+}
+
+function render() {
+  const grid = document.getElementById("grid");
+  const status = document.getElementById("status");
+  const kw = document.getElementById("search").value.trim().toLowerCase();
+  let list = view === "mine" ? mineData : seasonData;
+  if (kw) list = list.filter(a =>
+    [a.title.native, a.title.romaji, a.title.english].some(t => t?.toLowerCase().includes(kw)));
+  list = sorted(list);
+
+  if (!list.length) {
+    grid.innerHTML = "";
+    status.className = "";
+    status.textContent = view === "mine"
+      ? "還沒有收藏。在「當季新番」點星星，就會出現在這裡。"
+      : "沒有符合的番。";
+    status.style.display = "block";
+    return;
+  }
+  status.style.display = "none";
+  grid.innerHTML = list.map(cardHTML).join("");
+}
+
+async function refreshMine() {
+  mineData = await fetchFavorites();
+  // 第一次收藏的番，先記下目前已播集數，之後有新集才會標「更新了」
+  let changed = false;
+  for (const a of mineData) {
+    if (seenAired[a.id] === undefined) { seenAired[a.id] = airedCount(a); changed = true; }
+  }
+  if (changed) saveSeen();
+}
+
+async function init() {
+  const status = document.getElementById("status");
+  const { season, year } = currentSeason();
+  document.getElementById("seasonLabel").textContent = `${year} 年${SEASON_ZH[season]}季新番`;
+  saveFavorites();
+  try {
+    seasonData = await fetchSeason();
+    await refreshMine();
+    render();
+  } catch (e) {
+    status.className = "error";
+    status.textContent = "資料載入失敗（" + e.message + "），請檢查網路後重新整理。";
+  }
+}
+
+document.getElementById("tabSeason").addEventListener("click", () => setView("season"));
+document.getElementById("tabMine").addEventListener("click", async () => {
+  setView("mine");
+  try { await refreshMine(); render(); } catch { /* 保留舊資料 */ }
+});
+function setView(v) {
+  view = v;
+  document.getElementById("tabSeason").classList.toggle("active", v === "season");
+  document.getElementById("tabMine").classList.toggle("active", v === "mine");
+  document.getElementById("sortSel").style.display = v === "mine" ? "none" : "";
+  render();
+}
+document.getElementById("search").addEventListener("input", render);
+document.getElementById("sortSel").addEventListener("change", render);
+
+document.getElementById("grid").addEventListener("click", async (e) => {
+  const favBtn = e.target.closest("[data-fav]");
+  const seenBtn = e.target.closest("[data-seen]");
+  if (favBtn) {
+    const id = Number(favBtn.dataset.fav);
+    if (favorites.has(id)) {
+      favorites.delete(id);
+      delete seenAired[id]; saveSeen();
+      mineData = mineData.filter(a => a.id !== id);
+    } else {
+      favorites.add(id);
+      const a = seasonData.find(x => x.id === id) || mineData.find(x => x.id === id);
+      if (a) { seenAired[id] = airedCount(a); saveSeen(); }
+      refreshMine().then(() => { if (view === "mine") render(); }).catch(() => {});
+    }
+    saveFavorites();
+    render();
+  }
+  if (seenBtn) {
+    const id = Number(seenBtn.dataset.seen);
+    const a = mineData.find(x => x.id === id) || seasonData.find(x => x.id === id);
+    if (a) { seenAired[id] = airedCount(a); saveSeen(); render(); }
+  }
+});
+
+// 倒數每分鐘刷新；頁面回到前景時重新抓最新集數
+setInterval(() => {
+  document.querySelectorAll("[data-countdown]").forEach(el => {
+    el.textContent = countdownText(Number(el.dataset.countdown));
+  });
+}, 60000);
+document.addEventListener("visibilitychange", async () => {
+  if (document.visibilityState !== "visible") return;
+  try {
+    seasonData = await fetchSeason();
+    await refreshMine();
+    render();
+  } catch { /* 離線時保留畫面 */ }
+});
+
+init();
+</script>
+</body>
+</html>
