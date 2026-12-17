@@ -45,6 +45,15 @@
   .genres{font-size:12px;color:var(--muted)}
   .badge{display:inline-block;background:var(--ok);color:#06280f;font-weight:800;font-size:11.5px;
     border-radius:6px;padding:1px 7px;margin-left:6px;vertical-align:1px}
+  .tw-badges{display:flex;gap:5px;flex-wrap:wrap}
+  .tw-badge{font-size:11.5px;font-weight:700;text-decoration:none;color:#06280f;background:var(--ok);
+    border-radius:6px;padding:1px 7px}
+  .tw-badge:hover{filter:brightness(1.1)}
+  .tw-toggle{display:flex;align-items:center;gap:6px;font-size:14px;color:var(--text);
+    border:1px solid var(--border);background:var(--surface);border-radius:999px;padding:7px 13px;cursor:pointer}
+  .tw-toggle input{accent-color:var(--ok);width:16px;height:16px;cursor:pointer}
+  .tw-toggle.disabled{opacity:.5;cursor:not-allowed}
+  #twNote{color:var(--muted);font-size:13px;padding:0 0 10px;display:none}
   .fav{position:absolute;top:10px;right:10px;width:34px;height:34px;border-radius:50%;cursor:pointer;
     border:1px solid var(--border);background:var(--surface2);color:var(--muted);font-size:18px;line-height:1}
   .fav.on{background:var(--accent);color:#1a1206;border-color:var(--accent)}
@@ -118,6 +127,9 @@
     <div class="tabs">
       <button class="tab active" id="tabSeason">當季新番</button>
       <button class="tab" id="tabMine">我的專區<span class="count" id="favCount">0</span></button>
+      <label class="tw-toggle" id="twToggleLabel" title="只顯示動畫瘋、木棉花等台灣平台有上的番">
+        <input type="checkbox" id="twOnly" checked>只看台灣有上
+      </label>
       <input id="search" type="search" placeholder="搜尋標題…">
       <select id="sortSel" aria-label="排序">
         <option value="popularity">人氣排序</option>
@@ -128,11 +140,12 @@
   </div>
 </header>
 <main class="wrap">
+  <div id="twNote" role="status"></div>
   <div id="status">正在抓當季新番資料…</div>
   <div class="grid" id="grid"></div>
 </main>
 <footer>
-  資料來源：<a href="https://anilist.co" target="_blank" rel="noopener">AniList</a>（開啟頁面自動更新）<br>
+  資料來源：<a href="https://anilist.co" target="_blank" rel="noopener">AniList</a>、中文標題 <a href="https://bgm.tv" target="_blank" rel="noopener">Bangumi</a>、台灣上架 <a href="https://github.com/bangumi-data/bangumi-data" target="_blank" rel="noopener">bangumi-data</a>（開啟頁面自動更新）<br>
   觀看連結僅提供合法平台搜尋與官方串流連結。收藏存在你的帳號裡，跨裝置同步。
 </footer>
 
@@ -271,6 +284,65 @@ function sameState(a, b) {
            JSON.stringify([...y.favoriteIds].sort((m, n) => m - n)) &&
          JSON.stringify(x.seenAired) === JSON.stringify(y.seenAired);
 }
+// Bangumi 搜尋結果挑中文名：優先原名完全相符（name == 日文原名/romaji），
+// 其次取第一筆有 name_cn 的；都沒有回傳 null（保留日文標題）。
+function normalizeTitleText(t) {
+  return String(t ?? "").trim().normalize("NFKC").toLowerCase().replace(/[\s　]+/g, " ");
+}
+function pickBangumiCn(results, native, romaji) {
+  const list = Array.isArray(results) ? results.filter(r => r && r.name_cn) : [];
+  if (!list.length) return null;
+  const targets = [native, romaji].map(normalizeTitleText).filter(Boolean);
+  const exact = list.find(r => targets.includes(normalizeTitleText(r.name)));
+  return (exact || list[0]).name_cn.trim() || null;
+}
+// 快取是否還新鮮：有中文名 30 天、查不到（null）7 天後才重查。
+function bangumiCacheFresh(entry, now = Date.now()) {
+  if (!entry || typeof entry.ts !== "number") return false;
+  const ttl = entry.cn ? 30 * 86400e3 : 7 * 86400e3;
+  return now - entry.ts < ttl;
+}
+
+// 台灣可看站點（bangumi-data site key → 顯示名與連結模板）。
+// Netflix/Disney+ 不標（地區授權不準）；gamer_hk/muse_hk 是港澳版不算台灣。
+const TW_SITES = {
+  gamer:            { name: "動畫瘋",   url: id => `https://acg.gamer.com.tw/acgDetail.php?s=${id}` },
+  muse_tw:          { name: "木棉花",   url: id => `https://www.youtube.com/playlist?list=${id}` },
+  ani_one:          { name: "Ani-One",  url: id => `https://www.youtube.com/playlist?list=${id}` },
+  bilibili_tw:      { name: "bilibili 台灣", url: id => `https://www.bilibili.com/bangumi/media/md${id}/` },
+  bilibili_hk_mo_tw:{ name: "bilibili 港澳台", url: id => `https://www.bilibili.com/bangumi/media/md${id}/` }
+};
+// 從 bangumi-data item 抽台灣平台徽章 [{key,name,url}]
+function extractTwPlatforms(item) {
+  const out = [];
+  for (const s of item?.sites || []) {
+    const meta = TW_SITES[s.site];
+    if (meta && s.id) out.push({ key: s.site, name: meta.name, url: meta.url(s.id) });
+  }
+  return out;
+}
+// 建索引：AniList id 精確比對優先，日文原名正規化比對備援。
+function buildBangumiDataIndex(items) {
+  const byAniListId = new Map(), byTitle = new Map();
+  for (const item of Array.isArray(items) ? items : []) {
+    for (const s of item.sites || []) {
+      if (s.site === "aniList" && s.id) byAniListId.set(String(s.id), item);
+    }
+    const t = normalizeTitleText(item.title);
+    if (t && !byTitle.has(t)) byTitle.set(t, item);
+  }
+  return { byAniListId, byTitle };
+}
+function matchBangumiData(index, anime) {
+  if (!index || !anime) return null;
+  return index.byAniListId.get(String(anime.id)) ||
+         index.byTitle.get(normalizeTitleText(anime.title?.native)) || null;
+}
+// bangumi-data 的繁體譯名（zh-Hant）第一筆，沒有回 null。
+function bangumiDataZhHant(item) {
+  const list = item?.titleTranslate?.["zh-Hant"];
+  return Array.isArray(list) && list[0] ? String(list[0]).trim() : null;
+}
 // === PURE LOGIC END ===
 
 // 所有登入相關網路呼叫都加 12 秒逾時，避免按鈕一直轉圈。
@@ -353,7 +425,161 @@ async function fetchSeason() {
     page++;
   }
   // 只留 TV / TV 短篇 / ONA 這類連載番，電影與特典不算追番
-  return all.filter(a => ["TV", "TV_SHORT", "ONA"].includes(a.format));
+  const list = applyCachedCn(all.filter(a => ["TV", "TV_SHORT", "ONA"].includes(a.format)));
+  if (twIndex) applyTwPlatforms(list, twIndex);
+  return list;
+}
+
+// ===== 中文標題（Bangumi api.bgm.tv）=====
+// AniList 只有日文/英文標題，用日文原名查 Bangumi 的 name_cn 當主標題。
+// 結果快取 localStorage（key: AniList id），逐筆間隔請求避免打爆 API，
+// 任何失敗都靜默保留日文，不擋列表顯示。
+const LS_BGM = "anime-tracker:bangumiCn";
+let bangumiCache = loadJSON(LS_BGM, {});
+let bangumiQueue = Promise.resolve();
+const bangumiQueued = new Set();
+let bangumiRenderTimer = null;
+
+function saveBangumiCache() {
+  try { localStorage.setItem(LS_BGM, JSON.stringify(bangumiCache)); } catch {}
+}
+// 先把快取裡的中文名掛上（同步、不發請求），列表一出來就是中文。
+function applyCachedCn(list) {
+  for (const a of list) {
+    const entry = bangumiCache[a.id];
+    if (entry?.cn) a.titleCn = toTraditional(entry.cn);
+  }
+  return list;
+}
+async function fetchBangumiCn(a) {
+  const keyword = a.title.native || a.title.romaji;
+  if (!keyword) return null;
+  const res = await fetch("https://api.bgm.tv/v0/search/subjects?limit=5", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Accept": "application/json" },
+    body: JSON.stringify({ keyword, sort: "match", filter: { type: [2] } })
+  });
+  if (!res.ok) throw new Error("Bangumi API 回應 " + res.status);
+  const json = await res.json();
+  return pickBangumiCn(json.data, a.title.native, a.title.romaji);
+}
+// 把還沒查過（或快取過期）的番排進佇列逐筆查，間隔 400ms；查到就更新畫面。
+function enrichChineseTitles(list) {
+  for (const a of list) {
+    if (a.titleCn || bangumiQueued.has(a.id)) continue;
+    if (bangumiCacheFresh(bangumiCache[a.id])) continue;
+    bangumiQueued.add(a.id);
+    bangumiQueue = bangumiQueue.then(async () => {
+      try {
+        const cn = await fetchBangumiCn(a);
+        bangumiCache[a.id] = { cn: cn || null, ts: Date.now() };
+        saveBangumiCache();
+        if (cn) {
+          for (const x of [...seasonData, ...mineData]) {
+            if (x.id === a.id) x.titleCn = toTraditional(cn);
+          }
+          clearTimeout(bangumiRenderTimer);
+          bangumiRenderTimer = setTimeout(render, 300);
+        }
+      } catch (e) {
+        // 請求失敗不寫負快取，下次開頁再試；不擋列表。
+        console.warn("Bangumi 中文名查詢失敗", a.title.native, e);
+      } finally {
+        bangumiQueued.delete(a.id);
+      }
+      await new Promise(r => setTimeout(r, 400));
+    });
+  }
+}
+
+
+// ===== 簡轉繁（OpenCC，懶載入）=====
+// Bangumi name_cn 多簡體；OpenCC cn2t UMD 約 1MB，列表先顯示、背景載入後轉換重繪。
+// 載入失敗就保留原名，不擋任何功能。
+let s2tConverter = null;
+function toTraditional(text) {
+  if (!text || !s2tConverter) return text;
+  try { return s2tConverter(text); } catch { return text; }
+}
+function loadOpenCC() {
+  const script = document.createElement("script");
+  script.src = "https://cdn.jsdelivr.net/npm/opencc-js@1.0.5/dist/umd/cn2t.js";
+  script.async = true;
+  script.onload = () => {
+    try {
+      s2tConverter = window.OpenCC.Converter({ from: "cn", to: "tw" });
+      // 已掛上的簡體中文名全部轉繁後重繪
+      for (const a of [...seasonData, ...mineData]) {
+        if (a.titleCn) a.titleCn = toTraditional(a.titleCn);
+      }
+      render();
+    } catch (e) { console.warn("OpenCC 初始化失敗，保留原中文名", e); }
+  };
+  script.onerror = () => console.warn("OpenCC 載入失敗，保留原中文名");
+  document.head.appendChild(script);
+}
+
+// ===== 台灣有上（bangumi-data）=====
+// data.json 約 8MB、CORS 開放；背景抓取不擋列表，失敗自動停用開關並提示。
+const BANGUMI_DATA_URLS = [
+  "https://cdn.jsdelivr.net/npm/bangumi-data@0.3/dist/data.json",
+  "https://cdn.jsdelivr.net/gh/wan0ge/bangumi-data@master/dist/data.json"
+];
+let twDataReady = false;
+let twIndex = null;
+let twDataFailed = false;
+function setTwNote(text) {
+  const el = document.getElementById("twNote");
+  el.textContent = text || "";
+  el.style.display = text ? "block" : "none";
+}
+function applyTwPlatforms(list, index) {
+  let matched = 0;
+  for (const a of list) {
+    const item = matchBangumiData(index, a);
+    a.twPlatforms = item ? extractTwPlatforms(item) : [];
+    if (a.twPlatforms.length) matched++;
+    // bangumi-data 有繁體譯名且還沒有中文名時直接用（已是繁體，不需轉換）
+    if (!a.titleCn && item) {
+      const zh = bangumiDataZhHant(item);
+      if (zh) a.titleCn = zh;
+    }
+  }
+  return matched;
+}
+async function loadTwPlatforms() {
+  const toggle = document.getElementById("twOnly");
+  let index = null;
+  for (const url of BANGUMI_DATA_URLS) {
+    try {
+      const res = await withTimeout(fetch(url), 20000, "台灣上架資料");
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const json = await res.json();
+      index = buildBangumiDataIndex(json.items);
+      twIndex = index;
+      break;
+    } catch (e) { console.warn("bangumi-data 抓取失敗", url, e); }
+  }
+  if (!index) {
+    twDataFailed = true;
+    toggle.checked = false;
+    toggle.disabled = true;
+    document.getElementById("twToggleLabel").classList.add("disabled");
+    setTwNote("台灣上架資料載入失敗，已顯示全部新番。");
+    render();
+    return;
+  }
+  const matched = applyTwPlatforms(seasonData, index);
+  applyTwPlatforms(mineData, index);
+  twDataReady = true;
+  if (toggle.checked && seasonData.length && matched === 0) {
+    // 資料還沒更新到本季時不要讓列表全空
+    toggle.checked = false;
+    setTwNote("台灣上架資料尚未更新到本季，已先顯示全部新番。");
+  } else {
+    setTwNote("");
+  }
+  render();
 }
 
 async function fetchFavorites() {
@@ -362,7 +588,9 @@ async function fetchFavorites() {
   const chunks = [];
   for (let i = 0; i < ids.length; i += 50) chunks.push(ids.slice(i, i + 50));
   const results = await Promise.all(chunks.map(c => gql(BY_IDS_QUERY, { ids: c })));
-  return results.flatMap(r => r.Page.media);
+  const list = applyCachedCn(results.flatMap(r => r.Page.media));
+  if (twIndex) applyTwPlatforms(list, twIndex);
+  return list;
 }
 
 // 已播集數：下一集編號 - 1；完結則為總集數
@@ -407,7 +635,8 @@ function sourceLinks(a) {
     links.push(`<a class="official" href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.site)}</a>`);
   }
   links.push(`<a href="https://www.youtube.com/results?search_query=${q}" target="_blank" rel="noopener">YouTube</a>`);
-  links.push(`<a href="https://ani.gamer.com.tw/search.php?keyword=${q}" target="_blank" rel="noopener">動畫瘋</a>`);
+  const qCn = encodeURIComponent(a.titleCn || a.title.native || a.title.romaji || "");
+  links.push(`<a href="https://ani.gamer.com.tw/search.php?keyword=${qCn}" target="_blank" rel="noopener">動畫瘋</a>`);
   links.push(`<a href="https://www.netflix.com/search?q=${qEn}" target="_blank" rel="noopener">Netflix</a>`);
   links.push(`<a href="https://www.disneyplus.com/search?q=${qEn}" target="_blank" rel="noopener">Disney+</a>`);
   return links.join("");
@@ -420,17 +649,21 @@ function cardHTML(a) {
   const next = a.nextAiringEpisode
     ? `<div class="next">第 ${a.nextAiringEpisode.episode} 集 · ${airingDateText(a.nextAiringEpisode.airingAt)} · <span data-countdown="${a.nextAiringEpisode.airingAt}">${countdownText(a.nextAiringEpisode.airingAt)}</span></div>`
     : `<div class="next done">${a.status === "FINISHED" ? "已完結" : "播出時間未定"}</div>`;
-  const sub = [a.title.english, a.title.romaji].filter(Boolean).join(" · ");
+  const mainTitle = a.titleCn || a.title.native || a.title.romaji;
+  const sub = [...new Set([a.title.native, a.title.english, a.title.romaji]
+    .filter(t => t && t !== mainTitle))].join(" · ");
   return `
   <article class="card${isNew ? " new-ep" : ""}" data-id="${a.id}">
     <img class="cover" src="${esc(a.coverImage?.large || "")}" alt="" loading="lazy">
     <div class="info">
-      <div class="title">${esc(a.title.native || a.title.romaji)}${isNew ? '<span class="badge">更新了</span>' : ""}</div>
+      <div class="title">${esc(mainTitle)}${isNew ? '<span class="badge">更新了</span>' : ""}</div>
       <div class="subtitle">${esc(sub)}</div>
       <div class="meta">
         ${a.averageScore ? `<span class="score">★ ${(a.averageScore / 10).toFixed(1)}</span>` : ""}
         <span>${esc(a.format || "")}</span>
       </div>
+      ${a.twPlatforms?.length ? `<div class="tw-badges">${a.twPlatforms.map(p =>
+        `<a class="tw-badge" href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.name)}</a>`).join("")}</div>` : ""}
       <div class="progress">已播 ${aired}${total} 集</div>
       ${next}
       <div class="genres">${esc((a.genres || []).join(" · "))}</div>
@@ -463,8 +696,12 @@ function render() {
   const status = document.getElementById("status");
   const kw = document.getElementById("search").value.trim().toLowerCase();
   let list = view === "mine" ? mineData : seasonData;
+  // 只看台灣有上：僅當季列表、資料載入成功時才篩；我的專區不篩（收藏照常顯示）
+  if (view === "season" && twDataReady && document.getElementById("twOnly").checked) {
+    list = list.filter(a => a.twPlatforms?.length);
+  }
   if (kw) list = list.filter(a =>
-    [a.title.native, a.title.romaji, a.title.english].some(t => t?.toLowerCase().includes(kw)));
+    [a.titleCn, a.title.native, a.title.romaji, a.title.english].some(t => t?.toLowerCase().includes(kw)));
   list = sorted(list);
 
   if (!list.length) {
@@ -472,7 +709,9 @@ function render() {
     status.className = "";
     status.textContent = view === "mine"
       ? "還沒有收藏。在「當季新番」點星星，就會出現在這裡。"
-      : "沒有符合的番。";
+      : (twDataReady && document.getElementById("twOnly").checked
+          ? "台灣平台還沒有本季新番上架資料，可取消「只看台灣有上」看全部。"
+          : "沒有符合的番。");
     status.style.display = "block";
     return;
   }
@@ -499,6 +738,9 @@ async function init() {
     seasonData = await fetchSeason();
     await refreshMine();
     render();
+    enrichChineseTitles([...seasonData, ...mineData]);
+    loadOpenCC();
+    loadTwPlatforms();
   } catch (e) {
     status.className = "error";
     status.textContent = "資料載入失敗（" + e.message + "），請檢查網路後重新整理。";
@@ -518,6 +760,7 @@ function setView(v) {
   render();
 }
 document.getElementById("search").addEventListener("input", render);
+document.getElementById("twOnly").addEventListener("change", render);
 document.getElementById("sortSel").addEventListener("change", render);
 
 document.getElementById("grid").addEventListener("click", async (e) => {
@@ -557,6 +800,7 @@ document.addEventListener("visibilitychange", async () => {
     seasonData = await fetchSeason();
     await refreshMine();
     render();
+    enrichChineseTitles([...seasonData, ...mineData]);
   } catch { /* 離線時保留畫面 */ }
 });
 
