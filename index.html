@@ -79,10 +79,7 @@
   #logoutBtn{margin-left:auto;border:1px solid var(--border);background:var(--surface);color:var(--muted);
     border-radius:999px;padding:7px 14px;cursor:pointer;font-size:14px}
   #logoutBtn:hover{border-color:var(--accent);color:var(--accent)}
-  #userEmail{color:var(--muted);font-size:13px}
-  .lock-switch{display:block;margin:14px auto 0;background:none;border:0;color:var(--accent);
-    cursor:pointer;font-size:14px;text-decoration:underline}
-  .lock-switch:disabled{color:var(--muted);cursor:default;text-decoration:none}
+  #userName{color:var(--muted);font-size:13px}
 </style>
 </head>
 <body class="locked">
@@ -90,8 +87,8 @@
   <form class="lock-card" id="lockForm" autocomplete="on">
     <h2 id="lockTitle"><span class="fish">摸魚</span>追番</h2>
     <p class="lock-intro" id="lockIntro">正在確認登入狀態…</p>
-    <label for="lockEmail">Email</label>
-    <input id="lockEmail" name="email" type="email" autocomplete="username" required>
+    <label for="lockUsername">帳號</label>
+    <input id="lockUsername" name="username" type="text" autocomplete="username" required>
     <label for="lockPassword">密碼</label>
     <input id="lockPassword" name="password" type="password" autocomplete="current-password" required>
     <div id="lockConfirmRow" style="display:none">
@@ -99,12 +96,11 @@
       <input id="lockPasswordConfirm" type="password" autocomplete="new-password">
     </div>
     <button id="lockSubmit" type="submit" disabled>請稍候…</button>
-    <button class="lock-switch" id="lockModeBtn" type="button" style="display:none">第一次使用？註冊終身帳號</button>
-    <button class="lock-switch" id="forgotBtn" type="button">忘記密碼？寄重設信</button>
     <div id="lockError" role="alert"></div>
     <p class="lock-note">
-      帳號由 Firebase 管理，所有裝置都用同一組 Email 與密碼登入，收藏會跨裝置同步。
-      第一個註冊的帳號就是終身帳號，註冊完成後即關閉註冊入口，之後只剩登入。
+      所有裝置都用同一組帳號密碼登入，收藏會跨裝置同步。
+      第一次輸入的帳密就是終身帳號，建立後即關閉註冊，之後只剩登入。
+      沒有忘記密碼功能，密碼請自己記好。
     </p>
   </form>
 </section>
@@ -113,7 +109,7 @@
     <div class="head">
       <h1><span class="fish">摸魚</span>追番</h1>
       <span id="seasonLabel">載入中…</span>
-      <span id="userEmail"></span>
+      <span id="userName"></span>
       <button id="logoutBtn" type="button">登出</button>
     </div>
     <div class="tabs">
@@ -141,7 +137,7 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import {
   getAuth, onAuthStateChanged, createUserWithEmailAndPassword,
-  signInWithEmailAndPassword, signOut, sendPasswordResetEmail, deleteUser
+  signInWithEmailAndPassword, signOut, deleteUser
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import {
   getFirestore, doc, getDoc, setDoc, onSnapshot, serverTimestamp
@@ -197,7 +193,7 @@ const LS_SEEN = "anime-tracker:seenAired";
 let appStarted = false;
 let currentUser = null;
 let registrationOpen = false;
-let authMode = "login"; // login | register
+let registrationKnown = false;
 let unsubscribeState = null;
 let cloudSaveTimer = null;
 let applyingCloud = false;
@@ -207,6 +203,19 @@ let applyingCloud = false;
 // 第一個帳號註冊完成後寫入 closed:true，之後所有裝置都只剩登入。
 function shouldShowRegister(metaData) {
   return !(metaData && metaData.closed === true);
+}
+// 帳號正規化：去頭尾空白、NFKC 統一全半形、英文不分大小寫，中文原樣保留。
+function normalizeUsername(name) {
+  return String(name ?? "").trim().normalize("NFKC").toLowerCase();
+}
+// 使用者名稱映射成合成信箱（Firebase 底層仍是 Email/Password，畫面不出現 Email）。
+// 用 SHA-256 雜湊正規化名稱，中文/特殊字元都穩定對應同一信箱，且長度固定。
+async function usernameToEmail(name) {
+  const normalized = normalizeUsername(name);
+  const bytes = new TextEncoder().encode("anime-tracker:" + normalized);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  const hex = [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, "0")).join("");
+  return "u_" + hex.slice(0, 40) + "@anime-tracker.local";
 }
 // 把 Firestore 文件正規化成 { favoriteIds:number[], seenAired:{id:集數} }
 function normalizeCloudData(data) {
@@ -520,33 +529,38 @@ function showLockError(message) {
   el.textContent = message;
   el.style.display = message ? "block" : "none";
 }
-function setAuthMode(mode) {
-  authMode = mode;
-  const registering = mode === "register";
-  document.getElementById("lockIntro").textContent = registering
-    ? "第一次使用：註冊的這組 Email 與密碼，就是所有裝置共用的終身帳號。"
-    : "請用你的帳號登入，所有裝置共用同一組帳密。";
-  document.getElementById("lockConfirmRow").style.display = registering ? "" : "none";
-  document.getElementById("lockPasswordConfirm").required = registering;
+function updateLockUI() {
+  const submit = document.getElementById("lockSubmit");
+  if (!registrationKnown) {
+    document.getElementById("lockIntro").textContent = "正在確認登入狀態…";
+    submit.textContent = "請稍候…";
+    submit.disabled = true;
+    return;
+  }
+  // 同一畫面：註冊未關閉時輸入即建立終身帳號；已關閉就是登入。
+  document.getElementById("lockIntro").textContent = registrationOpen
+    ? "第一次使用：輸入帳號與密碼，按下按鈕即建立終身帳號，之後註冊關閉。"
+    : "請輸入帳號與密碼登入，所有裝置共用同一組帳密。";
+  document.getElementById("lockConfirmRow").style.display = registrationOpen ? "" : "none";
+  document.getElementById("lockPasswordConfirm").required = registrationOpen;
   document.getElementById("lockPassword").autocomplete =
-    registering ? "new-password" : "current-password";
-  document.getElementById("lockSubmit").textContent = registering ? "註冊並進入" : "登入";
-  const modeBtn = document.getElementById("lockModeBtn");
-  modeBtn.style.display = registrationOpen ? "" : "none";
-  modeBtn.textContent = registering ? "已有帳號？改用登入" : "第一次使用？註冊終身帳號";
-  document.getElementById("forgotBtn").style.display = registering ? "none" : "";
+    registrationOpen ? "new-password" : "current-password";
+  submit.textContent = registrationOpen ? "建立終身帳號並進入" : "登入";
+  submit.disabled = false;
   showLockError("");
 }
 function showLockScreen() {
   document.body.classList.add("locked");
+  document.getElementById("lockUsername").value =
+    localStorage.getItem("anime-tracker:username") || "";
   document.getElementById("lockPassword").value = "";
   document.getElementById("lockPasswordConfirm").value = "";
-  setAuthMode(registrationOpen ? authMode : "login");
-  document.getElementById("lockEmail").focus();
+  updateLockUI();
+  document.getElementById("lockUsername").focus();
 }
 function unlockApp(user) {
   document.body.classList.remove("locked");
-  document.getElementById("userEmail").textContent = user.email || "";
+  document.getElementById("userName").textContent = localStorage.getItem("anime-tracker:username") || "";
   showLockError("");
   if (!appStarted) {
     appStarted = true;
@@ -554,13 +568,13 @@ function unlockApp(user) {
   }
 }
 const AUTH_ERRORS = {
-  "auth/invalid-email": "Email 格式不正確。",
+  "auth/invalid-email": "帳號格式不正確。",
   "auth/missing-password": "請輸入密碼。",
   "auth/weak-password": "密碼太短，至少要 6 個字元。",
-  "auth/email-already-in-use": "這個 Email 已註冊，請改用登入。",
-  "auth/invalid-credential": "Email 或密碼不正確。",
-  "auth/wrong-password": "Email 或密碼不正確。",
-  "auth/user-not-found": "Email 或密碼不正確。",
+  "auth/email-already-in-use": "這個帳號已建立，請直接登入。",
+  "auth/invalid-credential": "帳號或密碼不正確。",
+  "auth/wrong-password": "帳號或密碼不正確。",
+  "auth/user-not-found": "帳號或密碼不正確。",
   "auth/too-many-requests": "嘗試太多次，請稍後再試。",
   "auth/network-request-failed": "網路連不上，請檢查網路後再試。",
   "auth/unauthorized-domain": "這個網域尚未加入 Firebase Authorized domains，請通知管理者加入 jimmyeyes.com。"
@@ -609,44 +623,28 @@ async function checkRegistrationOpen() {
   } catch {
     registrationOpen = false; // 讀不到就只給登入，避免誤開註冊
   }
+  registrationKnown = true;
 }
 
-document.getElementById("lockModeBtn").addEventListener("click", () => {
-  setAuthMode(authMode === "register" ? "login" : "register");
-});
-document.getElementById("forgotBtn").addEventListener("click", async () => {
-  const email = document.getElementById("lockEmail").value.trim();
-  if (!email) { showLockError("先輸入 Email，再按忘記密碼。"); return; }
-  try {
-    await sendPasswordResetEmail(auth, email);
-    showLockError("重設信已寄出，請到信箱點連結設定新密碼。");
-  } catch (e) {
-    showLockError(authErrorText(e));
-  }
-});
 document.getElementById("lockForm").addEventListener("submit", async (e) => {
   e.preventDefault();
-  if (!firebaseConfigured) return;
-  const email = document.getElementById("lockEmail").value.trim();
+  if (!firebaseConfigured || !registrationKnown) return;
+  const username = normalizeUsername(document.getElementById("lockUsername").value);
   const password = document.getElementById("lockPassword").value;
   const confirm = document.getElementById("lockPasswordConfirm").value;
   const submit = document.getElementById("lockSubmit");
-  if (!email || !password) { showLockError("請輸入 Email 與密碼。"); return; }
-  if (authMode === "register" && password !== confirm) {
-    showLockError("兩次輸入的密碼不一致，請重新確認。");
+  if (!username || !password) { showLockError("請輸入帳號與密碼。"); return; }
+  if (registrationOpen && password !== confirm) {
+    showLockError("兩次輸入的密碼不一致，請重新確認。密碼沒有找回功能，請記好。");
     return;
   }
   submit.disabled = true;
   try {
-    if (authMode === "register") {
-      if (!registrationOpen) {
-        showLockError("註冊已關閉，請用既有帳號登入。");
-        setAuthMode("login");
-        return;
-      }
+    const email = await usernameToEmail(username);
+    if (registrationOpen) {
       const cred = await createUserWithEmailAndPassword(auth, email, password);
       try {
-        // 寫入關閉旗標：之後所有裝置只剩登入。規則只允許建立一次。
+        // 寫入關閉旗標：之後所有裝置同畫面只剩登入。規則只允許建立一次。
         await setDoc(doc(db, "meta", "registration"), {
           closed: true,
           ownerUid: cred.user.uid,
@@ -654,15 +652,17 @@ document.getElementById("lockForm").addEventListener("submit", async (e) => {
         });
         registrationOpen = false;
       } catch {
-        // 旗標已被別人先寫入，代表終身帳號已存在，刪掉剛建的帳號並要求登入。
+        // 旗標已被別人先寫入，代表終身帳號已存在，刪掉剛建的帳號並改為登入。
         await deleteUser(cred.user).catch(() => signOut(auth));
         registrationOpen = false;
-        setAuthMode("login");
+        updateLockUI();
         showLockError("註冊已關閉，請用既有帳號登入。");
+        return;
       }
     } else {
       await signInWithEmailAndPassword(auth, email, password);
     }
+    localStorage.setItem("anime-tracker:username", username);
     // 成功後由 onAuthStateChanged 解鎖畫面
   } catch (err) {
     showLockError(authErrorText(err));
@@ -680,7 +680,6 @@ if (!firebaseConfigured) {
   document.getElementById("lockIntro").textContent =
     "Firebase 尚未設定完成，請先填入 FIREBASE_CONFIG 後重新整理。";
   document.getElementById("lockSubmit").textContent = "尚未設定";
-  document.getElementById("forgotBtn").style.display = "none";
 } else {
   checkRegistrationOpen().then(() => { if (!currentUser) showLockScreen(); });
   onAuthStateChanged(auth, (user) => {
@@ -691,7 +690,7 @@ if (!firebaseConfigured) {
     } else {
       unsubscribeState?.();
       unsubscribeState = null;
-      document.getElementById("userEmail").textContent = "";
+      document.getElementById("userName").textContent = "";
       checkRegistrationOpen().then(showLockScreen);
     }
   });
