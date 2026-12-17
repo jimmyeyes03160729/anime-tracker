@@ -139,7 +139,7 @@
       <label class="tw-toggle" id="twToggleLabel" title="只顯示動畫瘋、木棉花等台灣平台有上的番">
         <input type="checkbox" id="twOnly" checked>只看台灣有上
       </label>
-      <input id="search" type="search" placeholder="搜尋標題…">
+      <input id="search" type="search" placeholder="篩選本季標題…" title="篩選目前列表；按 Enter 跳到搜尋加入全站搜尋">
       <select id="sortSel" aria-label="排序">
         <option value="popularity">人氣排序</option>
         <option value="score">評分排序</option>
@@ -828,7 +828,8 @@ function sorted(list) {
 function render() {
   const grid = document.getElementById("grid");
   const status = document.getElementById("status");
-  const kw = document.getElementById("search").value.trim().toLowerCase();
+  // 上方篩選框只篩季新番/我的專區；搜尋加入結果不套，避免殘留關鍵字把結果全濾掉
+  const kw = view === "add" ? "" : document.getElementById("search").value.trim().toLowerCase();
   let list = view === "mine" ? mineData : view === "add" ? searchResults : seasonData;
   // 只看台灣有上：僅當季列表、資料載入成功時才篩；我的專區不篩（收藏照常顯示）
   if (view === "season" && twDataReady && document.getElementById("twOnly").checked) {
@@ -960,9 +961,22 @@ function setView(v) {
   document.getElementById("tabAdd").classList.toggle("active", v === "add");
   document.getElementById("sortSel").style.display = v === "season" ? "" : "none";
   document.getElementById("addSearchRow").style.display = v === "add" ? "flex" : "none";
+  // 上方篩選框只在季新番/我的專區顯示，切分頁清掉殘留關鍵字
+  const searchBox = document.getElementById("search");
+  searchBox.value = "";
+  searchBox.style.display = v === "add" ? "none" : "";
   render();
 }
 document.getElementById("search").addEventListener("input", render);
+// 上方篩選框按 Enter：帶關鍵字跳「搜尋加入」全站搜尋（長篇/非當季番也找得到）
+document.getElementById("search").addEventListener("keydown", e => {
+  if (e.key !== "Enter") return;
+  const kw = e.target.value.trim();
+  if (!kw) return;
+  document.getElementById("addSearch").value = kw;
+  setView("add");
+  runAddSearch();
+});
 document.getElementById("twOnly").addEventListener("change", render);
 document.getElementById("sortSel").addEventListener("change", render);
 
