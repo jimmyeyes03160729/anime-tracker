@@ -73,6 +73,8 @@
   #lockSubmit{width:100%;margin-top:22px;border:0;border-radius:11px;padding:13px 16px;cursor:pointer;
     background:var(--accent);color:#1a1206;font-size:16px;font-weight:800}
   #lockSubmit:disabled{opacity:.55;cursor:wait}
+  #lockRetry{width:100%;margin-top:12px;border:1px solid var(--accent);border-radius:11px;padding:11px 16px;cursor:pointer;
+    background:transparent;color:var(--accent);font-size:15px;font-weight:700}
   #lockError{display:none;margin-top:14px;color:#ff9a92;background:rgba(255,90,80,.1);
     border:1px solid rgba(255,90,80,.35);border-radius:10px;padding:10px 12px;font-size:14px;line-height:1.5}
   .lock-note{color:var(--muted);font-size:12.5px;line-height:1.7;margin:18px 0 0}
@@ -96,6 +98,7 @@
       <input id="lockPasswordConfirm" type="password" autocomplete="new-password">
     </div>
     <button id="lockSubmit" type="submit" disabled>請稍候…</button>
+    <button id="lockRetry" type="button" style="display:none">重新確認</button>
     <div id="lockError" role="alert"></div>
     <p class="lock-note">
       所有裝置都用同一組帳號密碼登入，收藏會跨裝置同步。
@@ -133,7 +136,27 @@
   觀看連結僅提供合法平台搜尋與官方串流連結。收藏存在你的帳號裡，跨裝置同步。
 </footer>
 
+<script>
+// 非 module 守門：若 Firebase CDN/module 8 秒內沒載入，提示重新整理，不要一直轉圈。
+window.__animeModuleLoaded = false;
+setTimeout(function () {
+  if (window.__animeModuleLoaded) return;
+  var intro = document.getElementById("lockIntro");
+  var submit = document.getElementById("lockSubmit");
+  var err = document.getElementById("lockError");
+  var retry = document.getElementById("lockRetry");
+  if (intro) intro.textContent = "登入元件載入逾時，可能是網路不穩。";
+  if (submit) { submit.textContent = "載入逾時"; submit.disabled = true; }
+  if (err) { err.textContent = "登入元件載入逾時，請檢查網路後重新整理頁面。"; err.style.display = "block"; }
+  if (retry) {
+    retry.textContent = "重新整理";
+    retry.style.display = "";
+    retry.onclick = function () { location.reload(); };
+  }
+}, 8000);
+</script>
 <script type="module">
+window.__animeModuleLoaded = true;
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import {
   getAuth, onAuthStateChanged, createUserWithEmailAndPassword,
@@ -194,6 +217,7 @@ let appStarted = false;
 let currentUser = null;
 let registrationOpen = false;
 let registrationKnown = false;
+let registrationCheckFailed = false;
 let unsubscribeState = null;
 let cloudSaveTimer = null;
 let applyingCloud = false;
@@ -248,6 +272,18 @@ function sameState(a, b) {
          JSON.stringify(x.seenAired) === JSON.stringify(y.seenAired);
 }
 // === PURE LOGIC END ===
+
+// 所有登入相關網路呼叫都加 12 秒逾時，避免按鈕一直轉圈。
+function withTimeout(promise, ms = 12000, label = "連線") {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => {
+      const e = new Error(label + "逾時，請檢查網路後再試一次。");
+      e.code = "timeout";
+      reject(e);
+    }, ms))
+  ]);
+}
 
 function currentSeason(date = new Date()) {
   const m = date.getMonth() + 1;
@@ -532,11 +568,20 @@ function showLockError(message) {
 function updateLockUI() {
   const submit = document.getElementById("lockSubmit");
   if (!registrationKnown) {
-    document.getElementById("lockIntro").textContent = "正在確認登入狀態…";
-    submit.textContent = "請稍候…";
+    document.getElementById("lockIntro").textContent = registrationCheckFailed
+      ? "無法確認註冊狀態，可能是網路不穩。"
+      : "正在確認登入狀態…";
+    submit.textContent = registrationCheckFailed ? "尚未確認" : "請稍候…";
     submit.disabled = true;
+    const retry = document.getElementById("lockRetry");
+    retry.textContent = "重新確認";
+    retry.style.display = registrationCheckFailed ? "" : "none";
+    if (registrationCheckFailed) {
+      showLockError("確認註冊狀態逾時或失敗，請檢查網路後按「重新確認」。");
+    }
     return;
   }
+  document.getElementById("lockRetry").style.display = "none";
   // 同一畫面：註冊未關閉時輸入即建立終身帳號；已關閉就是登入。
   document.getElementById("lockIntro").textContent = registrationOpen
     ? "第一次使用：輸入帳號與密碼，按下按鈕即建立終身帳號，之後註冊關閉。"
@@ -580,6 +625,7 @@ const AUTH_ERRORS = {
   "auth/unauthorized-domain": "這個網域尚未加入 Firebase Authorized domains，請通知管理者加入 jimmyeyes.com。"
 };
 function authErrorText(e) {
+  if (e?.code === "timeout") return e.message;
   return AUTH_ERRORS[e?.code] || ("操作失敗（" + (e?.code || e?.message || "未知錯誤") + "）");
 }
 
@@ -617,13 +663,45 @@ function subscribeCloudState(user) {
 
 async function checkRegistrationOpen() {
   // meta/registration 只含 closed 旗標，規則允許未登入讀取，用來決定是否顯示註冊入口。
+  // 逾時/失敗不默默降級成登入模式，顯示錯誤＋重新確認按鈕。
   try {
-    const snap = await getDoc(doc(db, "meta", "registration"));
+    const snap = await withTimeout(getDoc(doc(db, "meta", "registration")), 12000, "確認註冊狀態");
     registrationOpen = shouldShowRegister(snap.exists() ? snap.data() : null);
-  } catch {
-    registrationOpen = false; // 讀不到就只給登入，避免誤開註冊
+    registrationKnown = true;
+    registrationCheckFailed = false;
+  } catch (e) {
+    console.warn("確認註冊狀態失敗", e);
+    registrationKnown = false;
+    registrationCheckFailed = true;
   }
-  registrationKnown = true;
+  if (!currentUser) updateLockUI();
+  return registrationKnown;
+}
+document.getElementById("lockRetry").addEventListener("click", async () => {
+  registrationCheckFailed = false;
+  showLockError("");
+  updateLockUI();
+  await checkRegistrationOpen();
+});
+
+// 註冊旗標背景寫入：不擋進入主畫面，失敗自動重試幾次。
+function writeRegistrationFlagInBackground(user) {
+  (async () => {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        await withTimeout(setDoc(doc(db, "meta", "registration"), {
+          closed: true,
+          ownerUid: user.uid,
+          createdAt: serverTimestamp()
+        }), 12000, "關閉註冊");
+        registrationOpen = false;
+        return;
+      } catch (e) {
+        console.warn("註冊旗標寫入失敗，將重試", e);
+        await new Promise(r => setTimeout(r, 2000 * (attempt + 1)));
+      }
+    }
+  })();
 }
 
 document.getElementById("lockForm").addEventListener("submit", async (e) => {
@@ -639,28 +717,27 @@ document.getElementById("lockForm").addEventListener("submit", async (e) => {
     return;
   }
   submit.disabled = true;
+  submit.textContent = "處理中…";
+  showLockError("");
   try {
     const email = await usernameToEmail(username);
     if (registrationOpen) {
-      const cred = await createUserWithEmailAndPassword(auth, email, password);
       try {
-        // 寫入關閉旗標：之後所有裝置同畫面只剩登入。規則只允許建立一次。
-        await setDoc(doc(db, "meta", "registration"), {
-          closed: true,
-          ownerUid: cred.user.uid,
-          createdAt: serverTimestamp()
-        });
+        const cred = await withTimeout(
+          createUserWithEmailAndPassword(auth, email, password), 12000, "建立帳號");
         registrationOpen = false;
-      } catch {
-        // 旗標已被別人先寫入，代表終身帳號已存在，刪掉剛建的帳號並改為登入。
-        await deleteUser(cred.user).catch(() => signOut(auth));
+        // 旗標不擋進入，背景重試寫入。
+        writeRegistrationFlagInBackground(cred.user);
+      } catch (err) {
+        if (err?.code !== "auth/email-already-in-use") throw err;
+        // 帳號其實已建立（例如上次逾時但後端成功），自動改用同組帳密登入救回。
+        const cred = await withTimeout(
+          signInWithEmailAndPassword(auth, email, password), 12000, "登入");
         registrationOpen = false;
-        updateLockUI();
-        showLockError("註冊已關閉，請用既有帳號登入。");
-        return;
+        writeRegistrationFlagInBackground(cred.user);
       }
     } else {
-      await signInWithEmailAndPassword(auth, email, password);
+      await withTimeout(signInWithEmailAndPassword(auth, email, password), 12000, "登入");
     }
     localStorage.setItem("anime-tracker:username", username);
     // 成功後由 onAuthStateChanged 解鎖畫面
@@ -668,6 +745,7 @@ document.getElementById("lockForm").addEventListener("submit", async (e) => {
     showLockError(authErrorText(err));
   } finally {
     submit.disabled = false;
+    submit.textContent = registrationOpen ? "建立終身帳號並進入" : "登入";
   }
 });
 document.getElementById("logoutBtn").addEventListener("click", async () => {
